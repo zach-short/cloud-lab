@@ -1,0 +1,92 @@
+name: verify
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+concurrency:
+  group: main
+  queue: max
+jobs:
+  check:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    environment: acceptance
+    timeout-minutes: 10
+    outputs:
+      base: ${{ steps.join.outputs.base }}
+      tree: ${{ steps.join.outputs.tree }}
+      task: ${{ steps.join.outputs.task }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - id: join
+        env:
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          task=$(printf '%s' "$TITLE" | sed -nE 's/^\[?([a-z]+)\]?:? .*/\1/p')
+          git fetch -q origin main "pull/$NUMBER/head"
+          base=$(git rev-parse origin/main)
+          python3 verifier/policy.py "$base" "$HEAD" | tee "$RUNNER_TEMP/policy.txt"
+          tree=$(git merge-tree --write-tree "$base" "$HEAD" | head -1)
+          mkdir "$RUNNER_TEMP/tree" && git archive "$tree" | tar x -C "$RUNNER_TEMP/tree"
+          { echo "base=$base"; echo "tree=$tree"; echo "task=$task"; } >> "$GITHUB_OUTPUT"
+        shell: bash
+      - name: acceptance
+        env:
+          HELD: ${{ secrets.HELD }}
+          TASK: ${{ steps.join.outputs.task }}
+        run: |
+          mkdir "$RUNNER_TEMP/held" && printf '%s' "$HELD" | base64 -d | tar xz -C "$RUNNER_TEMP/held"
+          python3 verifier/run_held.py "$RUNNER_TEMP/tree" "$RUNNER_TEMP/held" "$TASK" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - name: project tests
+        run: cd "$RUNNER_TEMP/tree" && env -i PATH="$PATH" python3 -m unittest discover -s tests
+  land:
+    needs: check
+    runs-on: ubuntu-latest
+    environment: acceptance
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: {ssh-key: '${{ secrets.LAND_KEY }}', fetch-depth: 0}
+      - env:
+          BASE: ${{ needs.check.outputs.base }}
+          TREE: ${{ needs.check.outputs.tree }}
+          TASK: ${{ needs.check.outputs.task }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          git fetch -q origin main "pull/$NUMBER/head"
+          test "$(git rev-parse origin/main)" = "$BASE"
+          test "$(git merge-tree --write-tree "$BASE" "$HEAD" | head -1)" = "$TREE"
+          git config user.name lab-verifier && git config user.email lab-verifier@users.noreply.github.com
+          commit=$(git commit-tree "$TREE" -p "$BASE" -m "Accept $TASK from #$NUMBER")
+          git push origin "$commit:refs/heads/main"
+  report:
+    needs: [check, land]
+    if: always() && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions: {pull-requests: write, issues: write}
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          CHECK: ${{ needs.check.result }}
+          LAND: ${{ needs.land.result }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$LAND" = success ]; then
+            gh pr comment "$NUMBER" --body "Accepted and landed on main. Evidence: $RUN"
+            gh pr edit "$NUMBER" --add-label accepted
+            gh pr close "$NUMBER"
+          else
+            gh pr comment "$NUMBER" --body "Not accepted. Check: $CHECK. Land: $LAND. Evidence: $RUN"
+            gh pr edit "$NUMBER" --add-label rejected
+          fi
