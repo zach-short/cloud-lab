@@ -237,6 +237,8 @@ def run(args):
         sys.stdout.buffer.write(("\n".join(lines) + "\n").encode("utf-8"))
         sys.stdout.buffer.flush()
     except OSError as error:
+        with open(os.devnull, "wb") as devnull:
+            os.dup2(devnull.fileno(), sys.stdout.fileno())
         print(f"stockroom: finished, but could not show the result: {one_line(error)}", file=sys.stderr)
         return 1
     return 0

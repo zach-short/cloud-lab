@@ -167,15 +167,20 @@ class StocktakeTest(unittest.TestCase):
 
     @unittest.skipUnless(os.path.exists("/dev/full"), "needs /dev/full")
     def test_output_failure_after_approval_is_not_a_refusal(self):
-        path = self.file("sku,counted\nA1,5\n")
-        with open("/dev/full", "wb") as full:
-            result = subprocess.run(
-                [sys.executable, "-m", "stockroom", "stocktake", "approve", str(self.db), str(path)],
-                cwd=ROOT, stdout=full, stderr=subprocess.PIPE,
-            )
-        self.assertEqual(result.returncode, 1)
-        self.assertIn(b"finished", result.stderr)
-        self.assertEqual(self.quantities()["A1"], 5)
+        for count, unbuffered in ((5, ""), (6, "1")):
+            path = self.file(f"sku,counted\nA1,{count}\n")
+            with self.subTest(unbuffered=unbuffered), open("/dev/full", "wb") as full:
+                result = subprocess.run(
+                    [sys.executable, "-m", "stockroom", "stocktake", "approve", str(self.db), str(path)],
+                    cwd=ROOT,
+                    env={**os.environ, "PYTHONUNBUFFERED": unbuffered},
+                    stdout=full,
+                    stderr=subprocess.PIPE,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(len(result.stderr.splitlines()), 1)
+                self.assertIn(b"finished", result.stderr)
+                self.assertEqual(self.quantities()["A1"], count)
 
     def test_compare_recovers_an_interrupted_write(self):
         script = (
