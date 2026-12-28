@@ -23,13 +23,17 @@ class Parser(argparse.ArgumentParser):
 
 def build_parser():
     parser = Parser(prog="stockroom", allow_abbrev=False)
-    commands = parser.add_subparsers(dest="command", required=True)
+    add_command(parser.add_subparsers(dest="command", required=True))
+    return parser
+
+
+def add_command(commands):
     report = commands.add_parser("report", allow_abbrev=False)
     report.add_argument("database")
     report.add_argument("--format", choices=("json", "csv", "text"), default="text")
     report.add_argument("--below", type=int, metavar="N")
     report.add_argument("--output", metavar="FILE")
-    return parser
+    report.set_defaults(run=run)
 
 
 def money(cents):
@@ -68,6 +72,18 @@ def width(value):
     return total
 
 
+def align(rows, left):
+    widths = [max(width(cell) for cell in column) for column in zip(*rows)]
+    lines = []
+    for row in rows:
+        cells = []
+        for i, cell in enumerate(row):
+            padding = " " * (widths[i] - width(cell))
+            cells.append(cell + padding if i < left else padding + cell)
+        lines.append("  ".join(cells))
+    return lines
+
+
 def render_text(items):
     rows = [("SKU", "NAME", "QUANTITY", "PRICE")]
     for item in items:
@@ -77,14 +93,7 @@ def render_text(items):
             str(item["quantity"]),
             money(item["price_cents"]),
         ))
-    widths = [max(width(row[i]) for row in rows) for i in range(4)]
-    lines = []
-    for row in rows:
-        cells = []
-        for i, cell in enumerate(row):
-            padding = " " * (widths[i] - width(cell))
-            cells.append(cell + padding if i < 2 else padding + cell)
-        lines.append("  ".join(cells))
+    lines = align(rows, 2)
     lines.append(f"TOTAL VALUE {money(total_cents(items))}")
     return "\n".join(lines) + "\n"
 
@@ -123,7 +132,10 @@ def write_atomic(path, data):
 
 
 def main(argv=None):
-    args = build_parser().parse_args(argv)
+    return run(build_parser().parse_args(argv))
+
+
+def run(args):
     try:
         items = read_items(args.database)
         if args.below is not None:
