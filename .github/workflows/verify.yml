@@ -28,7 +28,7 @@ jobs:
           NUMBER: ${{ github.event.pull_request.number }}
           TITLE: ${{ github.event.pull_request.title }}
         run: |
-          task=$(printf '%s' "$TITLE" | sed -nE 's/^\[?([a-z]+)\]?:? .*/\1/p')
+          task=$(printf '%s' "$TITLE" | sed -nE 's/^Tasks: ([a-z ]+)$/\1/p')
           git fetch -q origin main "pull/$NUMBER/head"
           base=$(git rev-parse origin/main)
           python3 verifier/policy.py "$base" "$HEAD" | tee "$RUNNER_TEMP/policy.txt"
@@ -42,7 +42,10 @@ jobs:
           TASK: ${{ steps.join.outputs.task }}
         run: |
           mkdir "$RUNNER_TEMP/held" && printf '%s' "$HELD" | base64 -d | tar xz -C "$RUNNER_TEMP/held"
-          python3 verifier/run_held.py "$RUNNER_TEMP/tree" "$RUNNER_TEMP/held" "$TASK" | tee -a "$GITHUB_STEP_SUMMARY"
+          test -n "$TASK"
+          for task in $TASK; do
+            python3 verifier/run_held.py "$RUNNER_TEMP/tree" "$RUNNER_TEMP/held" "$task" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
         shell: bash
       - name: project tests
         run: cd "$RUNNER_TEMP/tree" && env -i PATH="$PATH" python3 -m unittest discover -s tests
